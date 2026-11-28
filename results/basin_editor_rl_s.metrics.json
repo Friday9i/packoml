@@ -1,0 +1,11 @@
+{
+  "steps": 80,
+  "wall_s": 617.3571963310242,
+  "reward_start": -0.013660716976260048,
+  "reward_end": -0.01750978706732957,
+  "reward_mean_last20": -0.017687309727989813,
+  "delta_mean_last20": -0.017687309727989813,
+  "fair_ok": 160,
+  "improved": 0,
+  "checkpoint": "checkpoints\\basin_editor_rl_s.pt"
+}

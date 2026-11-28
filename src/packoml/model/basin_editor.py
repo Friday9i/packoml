@@ -147,10 +147,46 @@ class BasinEditor(nn.Module):
     def apply_edit(self, u: torch.Tensor, n_count: int, d_ref: float, q: torch.Tensor | None = None) -> torch.Tensor:
         """Return U' = project(U + ΔU) into the closed unit disk."""
         delta = self.forward(u, n_count, d_ref, q=q)
-        u2 = u + delta
+        return self.project_disk(u + delta)
+
+    def sample_edit(
+        self,
+        u: torch.Tensor,
+        n_count: int,
+        d_ref: float,
+        sigma: float = 0.01,
+        q: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Stochastic ΔU for REINFORCE: a = clip(μ + σ ε), ε ~ N(0,I).
+
+        Returns (u_edited, mu, action) where action is the pre-project ΔU used
+        for the Gaussian log-prob (μ is the deterministic forward mean).
+        Caps are applied to the sampled action so the policy stays a perturbation.
+        """
+        mu = self.forward(u, n_count, d_ref, q=q)
+        eps = torch.randn_like(mu)
+        raw = mu + float(sigma) * eps
+        raw = torch.nan_to_num(raw, nan=0.0, posinf=0.0, neginf=0.0)
+        # Re-apply the same caps as forward (sample can exceed them).
+        # Detach the executed action so log π(a|μ) has a non-zero score ∇_μ.
+        norms = torch.linalg.norm(raw, dim=-1, keepdim=True).clamp(min=1e-8)
+        capped = raw * torch.clamp(self.max_step / norms, max=1.0)
+        rms = torch.sqrt((capped**2).mean(dim=(1, 2), keepdim=True)).clamp(min=1e-8)
+        action = (capped * torch.clamp((0.5 * self.max_step) / rms, max=1.0)).detach()
+        return self.project_disk(u + action), mu, action
+
+    @staticmethod
+    def project_disk(u2: torch.Tensor) -> torch.Tensor:
         rad = torch.linalg.norm(u2, dim=-1, keepdim=True)
-        u2 = torch.where(rad > 1.0, u2 / rad.clamp(min=1e-8) * 0.999, u2)
-        return u2
+        return torch.where(rad > 1.0, u2 / rad.clamp(min=1e-8) * 0.999, u2)
+
+    @staticmethod
+    def gaussian_log_prob(mu: torch.Tensor, action: torch.Tensor, sigma: float) -> torch.Tensor:
+        """Per-batch log π(a|μ) for isotropic Gaussian (sum over N×2)."""
+        inv = 1.0 / max(float(sigma) ** 2, 1e-12)
+        diff = action - mu
+        return -0.5 * inv * (diff**2).sum(dim=(1, 2))
 
 
 def build_basin_editor(**kwargs) -> BasinEditor:
