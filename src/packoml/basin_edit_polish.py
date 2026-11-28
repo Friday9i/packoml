@@ -63,9 +63,22 @@ def soft_margin(x: np.ndarray, n: int | None = None, margin_eps: float = 1e-4) -
 
 
 def refine_cfg_for_n(n: int, device: str = "cuda", train_fast: bool = False) -> RefineConfig:
-    """Longer FIRE for larger N; shorter schedule for RL reward estimates."""
+    """Longer FIRE for larger N; shorter schedule for RL reward estimates.
+
+    N≥300 uses cell-list forces (RefineConfig.dense_threshold=300) — keep
+    batch size 1 for VRAM on 24 GB when N→1000.
+    """
     if train_fast:
-        steps, phases = 24, 6
+        if n >= 600:
+            steps, phases = 16, 4
+        elif n >= 300:
+            steps, phases = 20, 5
+        else:
+            steps, phases = 24, 6
+    elif n >= 600:
+        steps, phases = 60, 12
+    elif n >= 300:
+        steps, phases = 70, 14
     elif n >= 150:
         steps, phases = 80, 16
     elif n >= 100:
@@ -73,6 +86,23 @@ def refine_cfg_for_n(n: int, device: str = "cuda", train_fast: bool = False) -> 
     else:
         steps, phases = 40, 10
     return RefineConfig(device=device, steps_per_phase=steps, n_phases=phases)
+
+
+def _stage2_kwargs(n: int, train_fast: bool) -> dict:
+    """Cap float64 polish cost — O(N²) L-BFGS is the bottleneck at N~1000."""
+    from packoml.refiner.polish_f64 import PolishConfig
+
+    if train_fast:
+        if n >= 600:
+            return {"cfg": PolishConfig(lbfgs_maxiter=20, slp_iters=2), "use_slp": True}
+        if n >= 300:
+            return {"cfg": PolishConfig(lbfgs_maxiter=30, slp_iters=3), "use_slp": True}
+        return {"cfg": PolishConfig(lbfgs_maxiter=40, slp_iters=4), "use_slp": True}
+    if n >= 600:
+        return {"cfg": PolishConfig(lbfgs_maxiter=40, slp_iters=4), "use_slp": True}
+    if n >= 300:
+        return {"cfg": PolishConfig(lbfgs_maxiter=60, slp_iters=6), "use_slp": True}
+    return {"cfg": None, "use_slp": True}
 
 
 def polish_d(
@@ -88,7 +118,13 @@ def polish_d(
     """
     cfg = cfg or refine_cfg_for_n(n, device=device, train_fast=train_fast)
     # Progressive extra shrink factors after the first soft_margin attempt
-    ladders = [1.0, 0.995, 0.985, 0.97, 0.95] if n >= 100 else [1.0, 0.99]
+    if n >= 400:
+        ladders = [1.0, 0.99, 0.97, 0.95]
+    elif n >= 100:
+        ladders = [1.0, 0.995, 0.985, 0.97, 0.95]
+    else:
+        ladders = [1.0, 0.99]
+    s2 = _stage2_kwargs(n, train_fast)
     last_fail: tuple[float | None, bool, np.ndarray | None] = (None, False, None)
     for fac in ladders:
         x0 = soft_margin(x, n=n)
@@ -96,7 +132,7 @@ def polish_d(
             x0 = x0 * fac
         try:
             x1, r1 = refine_batch_stage1(x0, n, cfg=cfg)
-            x2, r2 = polish_stage2(x1, r1)
+            x2, r2 = polish_stage2(x1, r1, cfg=s2["cfg"], use_slp=s2["use_slp"])
         except Exception:
             continue
         if not (np.isfinite(r2) and 0.0 < float(r2) < 1.0):

@@ -31,10 +31,15 @@ class ParentSeedDataset(Dataset):
         n_max: int = 200,
         per_n: int = 24,
         seed: int = 0,
+        n_list: list[int] | None = None,
     ) -> None:
         self.samples: list[dict] = []
         rng = np.random.default_rng(seed)
-        for n in range(n_min, n_max + 1):
+        if n_list:
+            ns = sorted({int(n) for n in n_list})
+        else:
+            ns = list(range(n_min, n_max + 1))
+        for n in ns:
             path = all_dir / f"{n}.npz"
             if not path.exists():
                 continue
@@ -61,7 +66,7 @@ class ParentSeedDataset(Dataset):
                     }
                 )
         if not self.samples:
-            raise FileNotFoundError(f"no parents in {all_dir} for N∈[{n_min},{n_max}]")
+            raise FileNotFoundError(f"no parents in {all_dir} for ns={ns}")
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -77,8 +82,13 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=ROOT / "checkpoints" / "basin_editor_rl.pt")
     p.add_argument("--n-min", type=int, default=50)
     p.add_argument("--n-max", type=int, default=200)
+    p.add_argument(
+        "--n-list",
+        default="",
+        help="comma N list (overrides n-min/max when set), e.g. 50,100,200,400,600,800,1000",
+    )
     p.add_argument("--steps", type=int, default=200)
-    p.add_argument("--batch-parents", type=int, default=2, help="parents per step (serial polish)")
+    p.add_argument("--batch-parents", type=int, default=1, help="parents per step (serial polish)")
     p.add_argument("--lr", type=float, default=3e-5)
     p.add_argument("--sigma", type=float, default=0.012)
     p.add_argument("--max-step", type=float, default=0.06)
@@ -87,14 +97,22 @@ def main() -> None:
     p.add_argument("--device", default="cuda")
     p.add_argument("--log-every", type=int, default=5)
     p.add_argument("--n-focus", default="50,100,150,200", help="oversample these N")
+    p.add_argument("--per-n", type=int, default=32)
     args = p.parse_args()
 
     device = torch.device(
         args.device if args.device != "cuda" or torch.cuda.is_available() else "cpu"
     )
     all_dir = resolve_all_dir(args.all_dir)
-    ds = ParentSeedDataset(all_dir, args.n_min, args.n_max, per_n=32)
+    n_list = [int(x) for x in args.n_list.split(",") if x.strip()] or None
+    ds = ParentSeedDataset(
+        all_dir, args.n_min, args.n_max, per_n=args.per_n, n_list=n_list
+    )
     focus = {int(x) for x in args.n_focus.split(",") if x.strip()}
+    if n_list:
+        # default focus = the discrete band list when provided
+        if args.n_focus == "50,100,150,200":
+            focus = set(n_list)
     # index pools: focus N + everything
     by_n: dict[int, list[int]] = {}
     for i, s in enumerate(ds.samples):
@@ -213,8 +231,9 @@ def main() -> None:
             deltas.append(float(np.mean(finite_dd)))
 
         if step % args.log_every == 0 or step == 1:
+            ns_step = ",".join(str(int(ds[pi]["n"])) for pi in picks)
             print(
-                f"step {step}/{args.steps} loss={float(loss.detach()):.4f} "
+                f"step {step}/{args.steps} N=[{ns_step}] loss={float(loss.detach()):.4f} "
                 f"reward={mean_r:+.4e} baseline={baseline:+.4e} "
                 f"fair_ok={fair_ok} improved={improved} "
                 f"mean_Δd={np.mean(deltas[-20:]) if deltas else float('nan'):+.3e}",
