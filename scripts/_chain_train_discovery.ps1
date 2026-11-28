@@ -40,8 +40,9 @@ print(meta)
 "@ 2>&1 | Tee-Object -FilePath (Join-Path $LogDir "chain.out") -Append
 
 Stamp "starting PackoFlow-S train 3000 steps"
+$env:PYTHONUNBUFFERED = "1"
 $trainArgs = @(
-  "scripts/train.py",
+  "-u","scripts/train.py",
   "--profile","small",
   "--config","configs/model_small.yaml",
   "--n-min","50","--n-max","200",

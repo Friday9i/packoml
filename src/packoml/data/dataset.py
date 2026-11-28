@@ -158,12 +158,24 @@ class FixedNBatchSampler:
             n = n_choices[i % len(n_choices)]
             self.by_n.setdefault(n, []).append(i)
 
+    def _padded_indices(self, idxs: list[int], rng: np.random.Generator) -> list[int]:
+        """Repeat indices so each N can form at least one full batch."""
+        if not idxs:
+            return []
+        out = list(idxs)
+        if len(out) >= self.batch_size:
+            return out
+        # Oversample with replacement until we have ≥1 full batch
+        need = self.batch_size - len(out)
+        extra = rng.choice(out, size=need, replace=True).tolist()
+        return out + extra
+
     def __iter__(self):
         keys = list(self.by_n.keys())
         rng = np.random.default_rng(0)
         rng.shuffle(keys)
         for n in keys:
-            idxs = list(self.by_n[n])
+            idxs = self._padded_indices(list(self.by_n[n]), rng)
             rng.shuffle(idxs)
             for start in range(0, len(idxs), self.batch_size):
                 batch = idxs[start : start + self.batch_size]
@@ -173,9 +185,11 @@ class FixedNBatchSampler:
 
     def __len__(self) -> int:
         total = 0
+        rng = np.random.default_rng(0)
         for idxs in self.by_n.values():
-            n_batches = len(idxs) // self.batch_size
-            if not self.drop_last and len(idxs) % self.batch_size:
+            padded = self._padded_indices(list(idxs), rng)
+            n_batches = len(padded) // self.batch_size
+            if not self.drop_last and len(padded) % self.batch_size:
                 n_batches += 1
             total += n_batches
         return total
