@@ -228,11 +228,18 @@ class ExpertIterationLoop:
         )
         x, r1 = refine_batch_stage1(x, n, cfg=refine_cfg)
         x, r2 = polish_stage2(x, r1)
-        cert = certify_radius_f64(x, r2)
+        if not np.isfinite(r2) or not (0.0 < float(r2) < 1.0):
+            # Retry from Vogel prior when Stage-1/2 collapses
+            x, r0 = coords_from_unit_disk(
+                vogel_spiral(n, rng=self.rng), cantrell_inverse_radius(n) * 0.9
+            )
+            x, r1 = refine_batch_stage1(x, n, cfg=refine_cfg)
+            x, r2 = polish_stage2(x, r1)
+        cert = certify_radius_f64(x, r2 if np.isfinite(r2) and 0.0 < float(r2) < 1.0 else None)
         r_cert = float(cert["r_eff_coords"])
-        ok = check_no_overlaps(x, r_cert, tol=1e-10)
+        ok = bool(r_cert > 0) and check_no_overlaps(x, r_cert, tol=1e-10)
         cert["overlap_free"] = bool(ok)
-        cert["r_polished"] = float(r2)
+        cert["r_polished"] = float(r2) if np.isfinite(r2) else 0.0
         return x, r_cert, cert
 
     def is_new_record(self, n: int, r_cert: float) -> bool:

@@ -33,20 +33,35 @@ def certify_radius_f64(x: np.ndarray, r_claimed: float | None = None) -> dict:
     """Certify packing; includes unit-disk r_eff formula for comparison."""
     x = np.asarray(x, dtype=np.float64)
     r_eff = effective_radius_from_coords(x)
+    # Collapse / NaN / non-finite polished radii must not crash the campaign
+    if not np.isfinite(r_eff) or r_eff <= 0:
+        return {
+            "r_eff_coords": 0.0,
+            "r_unit_disk": 0.0,
+            "overlap": True,
+            "admissible_r": 0.0,
+            "invalid": True,
+        }
     u = x / (1.0 - r_eff) if r_eff < 1.0 else x
     # Use stable formula on normalized points when r unknown
     from packoml.data.normalize import unit_disk_from_coords
 
-    if r_claimed is not None and r_claimed > 0:
-        u = unit_disk_from_coords(x, r_claimed)
+    r_use = r_claimed
+    if r_use is not None and (not np.isfinite(r_use) or not (0.0 < float(r_use) < 1.0)):
+        r_use = None
+    if r_use is not None and r_use > 0:
+        u = unit_disk_from_coords(x, float(r_use))
         r_unit = radius_from_unit_disk(u)
     else:
         r_unit = radius_from_unit_disk(u)
     return {
         "r_eff_coords": float(r_eff),
         "r_unit_disk": float(r_unit),
-        "overlap": r_eff < (r_claimed or r_eff) - 1e-15 if r_claimed else False,
+        "overlap": r_eff < (float(r_use) if r_use is not None else r_eff) - 1e-15
+        if r_use is not None
+        else False,
         "admissible_r": float(r_eff),
+        "invalid": False,
     }
 
 

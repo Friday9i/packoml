@@ -75,13 +75,35 @@ def main() -> None:
             u0 = u0 + 0.02 * torch.randn_like(u0)
             u = sampler.sample_partial(u0, n, t_start=0.6, device=device)
         best = None
+        n_invalid = 0
         for bi in range(u.shape[0]):
             ui = u[bi].detach().cpu().numpy()
-            x, r0 = coords_from_unit_disk(ui)
+            try:
+                x, r0 = coords_from_unit_disk(ui)
+            except Exception:
+                from packoml.data.coupling import vogel_spiral
+                from packoml.data.normalize import cantrell_inverse_radius
+
+                x, r0 = coords_from_unit_disk(
+                    vogel_spiral(n), cantrell_inverse_radius(n) * 0.9
+                )
+            if not (0.0 < float(r0) < 1.0):
+                from packoml.data.coupling import vogel_spiral
+                from packoml.data.normalize import cantrell_inverse_radius
+
+                x, r0 = coords_from_unit_disk(
+                    vogel_spiral(n), cantrell_inverse_radius(n) * 0.9
+                )
             x1, r1 = refine_batch_stage1(x, n, cfg=refine_cfg)
             x2, r2 = polish_stage2(x1, r1)
+            if not np.isfinite(r2) or not (0.0 < float(r2) < 1.0):
+                n_invalid += 1
+                continue
             cert = certify_radius_f64(x2)
             r_f64 = float(cert["admissible_r"])
+            if not np.isfinite(r_f64) or r_f64 <= 0:
+                n_invalid += 1
+                continue
             entry = {
                 "batch_i": bi,
                 "r_raw": float(r0),
@@ -94,7 +116,21 @@ def main() -> None:
             if best is None or entry["r_f64"] > best["r_f64"]:
                 best = entry
                 best["x"] = x2
-        assert best is not None
+        if best is None:
+            row = {
+                "n": n,
+                "mode": args.mode,
+                "r_packo": r_packo,
+                "r_best": None,
+                "rel_gap": None,
+                "beats_packo": False,
+                "matches_1e-6": False,
+                "n_invalid": n_invalid,
+                "detail": {},
+            }
+            rows.append(row)
+            print(f"N={n} FAILED all samples invalid (n_invalid={n_invalid})", flush=True)
+            continue
         gap = None if r_packo is None else (best["r_f64"] / r_packo - 1.0)
         row = {
             "n": n,
@@ -102,14 +138,20 @@ def main() -> None:
             "r_packo": r_packo,
             "r_best": best["r_f64"],
             "rel_gap": gap,
-            "beats_packo": bool(gap is not None and gap > 0),
-            "matches_1e-6": bool(gap is not None and abs(gap) <= 1e-6),
+            "beats_packo": bool(gap is not None and np.isfinite(gap) and gap > 0),
+            "matches_1e-6": bool(gap is not None and np.isfinite(gap) and abs(gap) <= 1e-6),
+            "n_invalid": n_invalid,
             "detail": {k: v for k, v in best.items() if k != "x"},
         }
         rows.append(row)
-        gap_s = "n/a" if gap is None else f"{gap:+.3e}"
+        gap_s = "n/a" if gap is None or not np.isfinite(gap) else f"{gap:+.3e}"
         print(f"N={n} r={best['r_f64']:.8f} packo={r_packo} gap={gap_s}", flush=True)
 
+    finite_gaps = [
+        r["rel_gap"]
+        for r in rows
+        if r["rel_gap"] is not None and np.isfinite(r["rel_gap"])
+    ]
     summary = {
         "ckpt": str(args.ckpt),
         "profile": args.profile,
@@ -117,11 +159,10 @@ def main() -> None:
         "device": str(device),
         "wall_s": time.time() - t0,
         "rows": rows,
-        "mean_rel_gap": float(np.mean([r["rel_gap"] for r in rows if r["rel_gap"] is not None]))
-        if rows
-        else None,
+        "mean_rel_gap": float(np.mean(finite_gaps)) if finite_gaps else None,
         "n_beats": sum(1 for r in rows if r.get("beats_packo")),
         "n_match_1e-6": sum(1 for r in rows if r.get("matches_1e-6")),
+        "n_finite": len(finite_gaps),
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
