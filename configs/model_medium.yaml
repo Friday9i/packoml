@@ -1,0 +1,45 @@
+# PackoFlow-M — 24 GB VRAM production defaults (N=100..1200)
+# Target ~6.4M params; train <16 GB, inference <8 GB
+model:
+  name: PackoFlow-M
+  profile: medium
+  c_s: 224
+  c_v: 64
+  n_layers: 10
+  n_heads: 8
+  k: 16
+  n_rings: 8
+  cond_dim: 96
+  edge_dim: 32
+  time_dim: 48
+train:
+  n_min: 100
+  n_max: 1200
+  batch_size: 8          # N~1000 on 24 GB; raise to 16–32 for N<=400
+  batch_size_small_n: 32 # N<=300
+  lr: 1.5e-4
+  steps: 20000
+  cfg_dropout: 0.15
+  cfg_weight: 2.5
+  patch_t_frac: 0.20     # 20% spatially correlated per-node t_i
+  device: cuda
+  amp: bf16
+  ode_steps: 32
+mode_b:
+  t_start_min: 0.4
+  t_start_max: 0.8
+  psi_threshold: 0.7
+  defect_t_lo: 0.35
+  defect_t_hi: 0.55
+  crystal_t_lo: 0.80
+  crystal_t_hi: 0.95
+  surgery: true          # enable N±1 seed surgery
+refiner:
+  batch_size: 256
+  batch_size_large_n: 128
+  dense_threshold: 300
+  large_n_threshold: 600
+memory:
+  train_vram_gb_target: 16
+  infer_vram_gb_target: 8
+  gpu_vram_gb: 24

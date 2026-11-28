@@ -7,12 +7,25 @@ import math
 import torch
 import torch.nn as nn
 
+# math is used by largest_cavity_point / ring edges
+
+
+def _gather_points(u: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+    """Gather (B, N, 2) by (B, N, K) indices -> (B, N, K, 2) without O(N^2) expand."""
+    b, n, k = idx.shape
+    batch_idx = torch.arange(b, device=u.device).view(b, 1, 1).expand(b, n, k)
+    return u[batch_idx, idx]
+
 
 def k_nn_graph(u: torch.Tensor, k: int = 16) -> torch.Tensor:
-    """u: (B, N, 2) -> edge_index (2, E) batched as list per batch in caller."""
+    """u: (B, N, 2) -> neighbor indices (B, N, k). Uses cdist; O(N^2) distances only."""
     dist = torch.cdist(u, u)
     b, n, _ = u.shape
-    knn = dist.topk(k + 1, dim=-1, largest=False).indices[:, :, 1:]
+    k_eff = min(k, max(n - 1, 1))
+    knn = dist.topk(k_eff + 1, dim=-1, largest=False).indices[:, :, 1 : k_eff + 1]
+    if k_eff < k:
+        pad = knn[:, :, :1].expand(b, n, k - k_eff)
+        knn = torch.cat([knn, pad], dim=-1)
     return knn
 
 
@@ -21,7 +34,7 @@ def hexatic_order(u: torch.Tensor, k: int = 6) -> torch.Tensor:
     b, n, _ = u.shape
     knn = k_nn_graph(u, k=k)
     ui = u.unsqueeze(2)
-    uj = torch.gather(u.unsqueeze(1).expand(b, n, n, 2), 2, knn.unsqueeze(-1).expand(b, n, k, 2))
+    uj = _gather_points(u, knn)
     diff = uj - ui
     theta = torch.atan2(diff[..., 1], diff[..., 0])
     phase = torch.exp(1j * 6 * theta.to(torch.complex64))
@@ -70,11 +83,11 @@ def node_invariants(u: torch.Tensor, d_ref: float, k: int = 6) -> torch.Tensor:
 
 
 def edge_invariants(u: torch.Tensor, edge_j: torch.Tensor, d_ref: float) -> torch.Tensor:
-    """u (B,N,2), edge_j (B,N,K) neighbor indices -> (B,N,K,F_e)."""
+    """u (B,N,2), edge_j (B,N,K) neighbor indices -> (B,N,K,F_e). Memory-safe gather."""
     b, n, _ = u.shape
     k = edge_j.shape[2]
     ui = u.unsqueeze(2).expand(b, n, k, 2)
-    uj = torch.gather(u.unsqueeze(1).expand(b, n, n, 2), 2, edge_j.unsqueeze(-1).expand(b, n, k, 2))
+    uj = _gather_points(u, edge_j)
     diff = uj - ui
     d = torch.linalg.norm(diff, dim=-1) / d_ref
     e_hat = diff / (torch.linalg.norm(diff, dim=-1, keepdim=True) + 1e-8)
@@ -84,3 +97,33 @@ def edge_invariants(u: torch.Tensor, edge_j: torch.Tensor, d_ref: float) -> torc
     align_j = (uj_hat * (-e_hat)).sum(-1)
     align_uu = (ui_hat * uj_hat).sum(-1)
     return torch.stack([d, align_i, align_j, align_uu], dim=-1)
+
+
+def largest_cavity_point(u: torch.Tensor, n_candidates: int = 64, seed: int = 0) -> torch.Tensor:
+    """
+    Approximate largest cavity in the unit disk for N±1 insertion.
+    u: (N, 2) -> (2,) insertion site maximizing min distance to existing points and wall.
+    """
+    if u.ndim == 3:
+        u = u[0]
+    n = u.shape[0]
+    device = u.device
+    gen = torch.Generator(device=device)
+    gen.manual_seed(seed)
+    # Candidate set: midpoints of far pairs + random disk samples
+    dist = torch.cdist(u, u)
+    dist.fill_diagonal_(-1.0)
+    flat = dist.view(-1)
+    k = min(n_candidates // 2, max(n * (n - 1) // 2, 1))
+    top = torch.topk(flat, k=k).indices
+    i = top // n
+    j = top % n
+    mids = 0.5 * (u[i] + u[j])
+    ang = torch.rand(n_candidates // 2, generator=gen, device=device) * (2 * math.pi)
+    rad = torch.sqrt(torch.rand(n_candidates // 2, generator=gen, device=device)) * 0.95
+    rnd = torch.stack([rad * torch.cos(ang), rad * torch.sin(ang)], dim=-1)
+    cands = torch.cat([mids, rnd], dim=0)
+    d_pts = torch.cdist(cands, u).min(dim=1).values
+    d_wall = 1.0 - torch.linalg.norm(cands, dim=-1)
+    score = torch.minimum(d_pts, d_wall)
+    return cands[int(score.argmax())]
