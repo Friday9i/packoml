@@ -1,8 +1,16 @@
 data:
   cache_dir: data/packomania
+  # Jalon 2 vertical slice
   n_min: 50
   n_max: 200
+  # Jalon 3 large-N extension
+  n_min_medium: 100
+  n_max_medium: 1200
   n_optima_per_n: 8
+  n_optima_per_n_large: 4
   output: data/optima_synthetic.h5
+  output_medium: data/optima_medium.h5
 refiner:
   device: cuda
+  dense_threshold: 300
+  batch_size_large_n: 128

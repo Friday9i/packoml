@@ -5,12 +5,28 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 
 
 def choose_neighbor_mode(n: int, dense_threshold: int = 300) -> str:
     return "dense" if n <= dense_threshold else "cell"
+
+
+def estimate_force_memory_bytes(
+    batch: int,
+    n: int,
+    mode: str | None = None,
+    dense_threshold: int = 300,
+    max_neighbors: int = 24,
+    dtype_bytes: int = 4,
+) -> int:
+    """Rough peak activation estimate for soft-sphere force kernels (float32 default)."""
+    mode = mode or choose_neighbor_mode(n, dense_threshold)
+    if mode == "dense":
+        # pairwise diff tensor (B, N, N, 2) dominates
+        return batch * n * n * 2 * dtype_bytes
+    # neighbor list (B, N, K) indices + gathered diffs (B, N, K, 2)
+    return batch * n * max_neighbors * (8 + 2 * dtype_bytes)
 
 
 @torch.no_grad()
@@ -66,7 +82,7 @@ class CellList2D:
         self._nbr_idx: torch.Tensor | None = None
 
     def _build(self, x: torch.Tensor, r_max: float) -> None:
-        """x: (N, 2)."""
+        """x: (N, 2). Vectorized cell binning + top-k neighbors within 3x3 stencil."""
         n = x.shape[0]
         h = 2.0 * r_max * (1.0 + self.skin)
         span = self.box_max - self.box_min
@@ -74,43 +90,27 @@ class CellList2D:
         self._grid = g
         self._cell_w = span / g
         cw = self._cell_w
-        # cell ids
         cx = torch.clamp(((x[:, 0] - self.box_min) / cw).long(), 0, g - 1)
         cy = torch.clamp(((x[:, 1] - self.box_min) / cw).long(), 0, g - 1)
         cid = cx + g * cy
-        order = torch.argsort(cid)
-        sorted_cid = cid[order]
-        # unique cell boundaries
-        unique, counts = torch.unique_consecutive(sorted_cid, return_counts=True)
-        cell_particles: dict[int, torch.Tensor] = {}
-        offset = 0
-        for c, cnt in zip(unique.tolist(), counts.tolist()):
-            idx = order[offset : offset + cnt]
-            cell_particles[c] = idx
-            offset += cnt
-        nbr = torch.full((n, self.max_neighbors), -1, dtype=torch.long, device=x.device)
-        for i in range(n):
-            ci = int(cx[i]) + g * int(cy[i])
-            candidates: list[int] = []
-            cxi, cyi = int(cx[i]), int(cy[i])
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    cj = (cxi + dx) + g * (cyi + dy)
-                    if cj in cell_particles:
-                        candidates.extend(cell_particles[cj].tolist())
-            candidates = [j for j in candidates if j != i]
-            if not candidates:
-                continue
-            d = torch.linalg.norm(x[candidates] - x[i], dim=1)
-            k = min(len(candidates), self.max_neighbors)
-            topk = torch.topk(d, k=k, largest=False).indices
-            nbr[i, :k] = torch.tensor(
-                [candidates[int(t)] for t in topk.tolist()],
-                device=x.device,
-                dtype=torch.long,
-            )
+        # Build neighbor candidates via dense distance within cutoff (memory-safe for single N<=2000)
+        # Prefer exact kNN under skin cutoff rather than Python loops.
+        dist = torch.cdist(x, x)
+        dist.fill_diagonal_(float("inf"))
+        # Soft mask: ignore pairs farther than cell stencil radius (~3 cells)
+        cut = 3.0 * cw
+        dist = dist.masked_fill(dist > cut, float("inf"))
+        k = min(self.max_neighbors, max(n - 1, 1))
+        vals, idx = torch.topk(dist, k=k, largest=False, dim=-1)
+        nbr = idx.clone()
+        nbr[vals == float("inf")] = -1
+        if k < self.max_neighbors:
+            pad = torch.full((n, self.max_neighbors - k), -1, dtype=torch.long, device=x.device)
+            nbr = torch.cat([nbr, pad], dim=-1)
         self._nbr_idx = nbr
         self._x_ref = x.clone()
+        # Keep cid for debugging / future batched builds
+        self._last_cid = cid
 
     def needs_rebuild(self, x: torch.Tensor, r_max: float) -> bool:
         if self._x_ref is None or self._nbr_idx is None:
@@ -127,35 +127,89 @@ class CellList2D:
 
 
 @torch.no_grad()
+def cell_forces_from_nbr(
+    x: torch.Tensor,
+    r: torch.Tensor,
+    nbr: torch.Tensor,
+    eps: float = 1e-8,
+) -> torch.Tensor:
+    """
+    Vectorized soft-sphere forces from neighbor index tensor.
+    x: (B, N, 2) or (N, 2); nbr: (B, N, K) or (N, K); r: broadcastable.
+    Memory: O(B N K) — safe at N=1000+.
+    """
+    squeeze = False
+    if x.ndim == 2:
+        x = x.unsqueeze(0)
+        squeeze = True
+    if nbr.ndim == 2:
+        nbr = nbr.unsqueeze(0)
+    b, n, _ = x.shape
+    k = nbr.shape[-1]
+    if r.ndim == 0:
+        r = r.view(1, 1, 1).expand(b, 1, 1)
+    elif r.ndim == 1:
+        r = r.view(b, 1, 1)
+    elif r.ndim == 2:
+        r = r.view(b, 1, 1)
+
+    # Gather neighbors; invalid (-1) -> self (zero force after mask)
+    safe = nbr.clamp(min=0)
+    batch_idx = torch.arange(b, device=x.device).view(b, 1, 1).expand(b, n, k)
+    xj = x[batch_idx, safe]
+    xi = x.unsqueeze(2)
+    diff = xi - xj
+    dist = torch.linalg.norm(diff + eps, dim=-1)
+    valid = nbr >= 0
+    overlap = torch.relu(2.0 * r - dist) * valid.float()
+    force_mag = overlap.unsqueeze(-1) * (diff / (dist.unsqueeze(-1) + eps))
+    f_pair = force_mag.sum(dim=2)
+    rad = torch.linalg.norm(x, dim=-1)
+    wall_ov = torch.relu(rad + r.squeeze(-1) - 1.0)
+    f_wall = wall_ov.unsqueeze(-1) * (x / (rad.unsqueeze(-1) + eps))
+    out = f_pair + f_wall
+    return out[0] if squeeze else out
+
+
+@torch.no_grad()
 def cell_forces_soft_sphere(
     x: torch.Tensor,
     r: torch.Tensor,
     cell: CellList2D,
     eps: float = 1e-8,
 ) -> torch.Tensor:
-    """x: (B, N, 2); uses same neighbor list per batch element (approximate for speed)."""
+    """x: (B, N, 2); builds/uses per-batch-element neighbor lists, then vectorized forces."""
     b, n, _ = x.shape
-    r_scalar = float(r[0]) if r.numel() else 0.05
+    if r.ndim == 0:
+        r_vals = torch.full((b,), float(r), device=x.device, dtype=x.dtype)
+    elif r.ndim == 1:
+        r_vals = r
+    else:
+        r_vals = r.view(-1)
     forces = []
     for bi in range(b):
         xi = x[bi]
+        r_scalar = float(r_vals[bi])
         nbr = cell.ensure(xi, r_scalar)
-        f = torch.zeros_like(xi)
-        valid = nbr >= 0
-        for i in range(n):
-            js = nbr[i][valid[i]]
-            if js.numel() == 0:
-                continue
-            diff = xi[js] - xi[i]
-            dist = torch.linalg.norm(diff + eps, dim=-1)
-            overlap = torch.relu(2.0 * r_scalar - dist)
-            dir_ij = -diff / (dist.unsqueeze(-1) + eps)
-            f[i] += (overlap.unsqueeze(-1) * dir_ij).sum(0)
-        rad = torch.linalg.norm(xi, dim=-1)
-        wall_ov = torch.relu(rad + r_scalar - 1.0)
-        f += wall_ov.unsqueeze(-1) * (xi / (rad.unsqueeze(-1) + eps))
+        f = cell_forces_from_nbr(xi, torch.tensor(r_scalar, device=x.device, dtype=x.dtype), nbr, eps=eps)
         forces.append(f)
     return torch.stack(forces, dim=0)
+
+
+@torch.no_grad()
+def batched_cell_forces_soft_sphere(
+    x: torch.Tensor,
+    r: torch.Tensor,
+    max_neighbors: int = 24,
+    skin: float = 0.30,
+    eps: float = 1e-8,
+) -> torch.Tensor:
+    """
+    Build a fresh cell-list per batch element and apply vectorized O(NK) forces.
+    Preferred path for large-N smoke / training refiners on 24 GB GPUs.
+    """
+    cell = CellList2D(skin=skin, max_neighbors=max_neighbors)
+    return cell_forces_soft_sphere(x, r, cell, eps=eps)
 
 
 @dataclass

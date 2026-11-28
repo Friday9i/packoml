@@ -8,6 +8,8 @@ dist/
 build/
 data/
 checkpoints/
+artifacts/
 *.pt
+*.npz
 .env
 .venv/

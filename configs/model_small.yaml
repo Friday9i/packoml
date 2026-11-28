@@ -1,16 +1,24 @@
 # PackoFlow-S — 24 GB VRAM training defaults (N=50..200, batch 32)
 model:
   name: PackoFlow-S
+  profile: small
   c_s: 160
   c_v: 48
   n_layers: 8
   n_heads: 4
   k: 16
+  n_rings: 8
+  cond_dim: 72
+  edge_dim: 20
+  time_dim: 32
 train:
+  n_min: 50
+  n_max: 200
   batch_size: 32
   lr: 2.0e-4
   steps: 500
   device: cuda
+  patch_t_frac: 0.20
 refiner:
   batch_size: 512
   batch_size_large_n: 256
