@@ -250,10 +250,31 @@ class OptimaDataset(Dataset):
         *,
         optima_h5: Path | None = None,
         packomania_cache: Path | None = None,
+        maxmin_all: Path | None = None,
+        max_bassins_per_n: int | None = 32,
         size: int | None = None,
         seed: int = 0,
     ) -> "OptimaDataset":
         records: list[dict] = []
+        # Prefer Karl Best/All when present (explicit path or auto-resolve)
+        try:
+            from packoml.data.maxmin_all import records_from_all, resolve_all_dir
+
+            try:
+                all_dir = resolve_all_dir(maxmin_all)
+            except FileNotFoundError:
+                all_dir = None
+            if all_dir is not None:
+                records.extend(
+                    records_from_all(
+                        n_min,
+                        n_max,
+                        all_dir=all_dir,
+                        max_bassins_per_n=max_bassins_per_n,
+                    )
+                )
+        except Exception:
+            pass
         if optima_h5 is not None and Path(optima_h5).exists():
             for rec in load_hdf5_packings(Path(optima_h5)):
                 n = int(rec["n"])
@@ -286,7 +307,7 @@ class OptimaDataset(Dataset):
                 pass
         if not records:
             raise FileNotFoundError(
-                "No optima found; run scripts/generate_optima.py and/or fetch_packomania.py"
+                "No optima found; need Best/All, generate_optima HDF5, and/or Packomania cache"
             )
         return cls(records, size=size, seed=seed)
 

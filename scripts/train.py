@@ -83,6 +83,18 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=None)
     p.add_argument("--optima", type=Path, default=None, help="HDF5 from generate_optima.py")
     p.add_argument(
+        "--maxmin-all",
+        type=Path,
+        default=None,
+        help="Karl Best/All dir (default: auto C:\\Users\\karld\\maxmin-disk\\Best\\All or P:\\…)",
+    )
+    p.add_argument("--max-bassins-per-n", type=int, default=32)
+    p.add_argument(
+        "--maxmin-only",
+        action="store_true",
+        help="Train only on Best/All (skip generate_optima HDF5 + Packomania cache merge)",
+    )
+    p.add_argument(
         "--packomania-cache",
         type=Path,
         default=ROOT / "data" / "packomania",
@@ -180,8 +192,10 @@ def main() -> None:
                 ds = OptimaDataset.from_sources(
                     args.n,
                     args.n,
-                    optima_h5=optima_path,
-                    packomania_cache=args.packomania_cache,
+                    optima_h5=None if args.maxmin_only else optima_path,
+                    packomania_cache=None if args.maxmin_only else args.packomania_cache,
+                    maxmin_all=args.maxmin_all,
+                    max_bassins_per_n=args.max_bassins_per_n,
                     size=max(256, batch * 16),
                     seed=args.seed,
                 )
@@ -200,17 +214,25 @@ def main() -> None:
                 ds = OptimaDataset.from_sources(
                     n_min,
                     n_max,
-                    optima_h5=optima_path,
-                    packomania_cache=args.packomania_cache,
+                    optima_h5=None if args.maxmin_only else optima_path,
+                    packomania_cache=None if args.maxmin_only else args.packomania_cache,
+                    maxmin_all=args.maxmin_all,
+                    max_bassins_per_n=args.max_bassins_per_n,
                     size=max(1024, batch * 64),
                     seed=args.seed,
                 )
-                data_source = "optima"
+                data_source = "maxmin_all" if args.maxmin_only else "maxmin_all+optima"
                 unique_n = sorted(set(ds.n_choices))
+                src_counts: dict[str, int] = {}
+                for r in ds.records:
+                    src_counts[str(r.get("source", "?"))] = src_counts.get(
+                        str(r.get("source", "?")), 0
+                    ) + 1
                 ds_info = {
                     "n_records": len(ds.records),
                     "unique_n_count": len(unique_n),
                     "unique_n_head": unique_n[:12],
+                    "sources": src_counts,
                 }
                 sampler = FixedNBatchSampler(ds, batch_size=batch, drop_last=True)
                 dl = DataLoader(ds, batch_sampler=sampler, collate_fn=collate_pad)
