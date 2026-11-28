@@ -1,0 +1,8 @@
+data:
+  cache_dir: data/packomania
+  n_min: 50
+  n_max: 200
+  n_optima_per_n: 8
+  output: data/optima_synthetic.h5
+refiner:
+  device: cuda
