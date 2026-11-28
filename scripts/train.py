@@ -88,7 +88,12 @@ def main() -> None:
         default=None,
         help="Karl Best/All dir (default: auto C:\\Users\\karld\\maxmin-disk\\Best\\All or P:\\…)",
     )
-    p.add_argument("--max-bassins-per-n", type=int, default=32)
+    p.add_argument(
+        "--max-bassins-per-n",
+        type=int,
+        default=128,
+        help="Keep top-d bassins per n from Best/All (default 128; median~83, max~537)",
+    )
     p.add_argument(
         "--maxmin-only",
         action="store_true",
