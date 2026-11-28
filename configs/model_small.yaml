@@ -16,9 +16,15 @@ train:
   n_max: 200
   batch_size: 32
   lr: 2.0e-4
-  steps: 500
+  steps: 3000
   device: cuda
   patch_t_frac: 0.20
+  cfg_dropout: 0.15
+  cfg_weight: 2.0
+  ode_steps: 24
+  bf16: true
+  optima: data/optima_synthetic.h5
+  ema_decay: 0.999
 refiner:
   batch_size: 512
   batch_size_large_n: 256

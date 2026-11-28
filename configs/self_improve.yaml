@@ -18,7 +18,24 @@ discovery:
     use_mpmath_on_record: true
     plot_best: false
 
-  # Short GPU campaign scaffold (not a multi-day hunt)
+  # Short GPU campaign for PackoFlow-S (N≤200 training regime)
+  campaign_s:
+    n_list: [60, 80, 100, 120, 140, 160, 180, 200]
+    iterations: 40
+    batch_size: 8
+    ode_steps: 24
+    refine_phases: 10
+    refine_steps: 40
+    retrain_every: 5
+    retrain_steps: 40
+    retrain_batch: 8
+    profile: small
+    device: cuda
+    use_mpmath_on_record: true
+    plot_best: true
+    cantrell_bonus: 1.5
+
+  # Short GPU campaign scaffold for PackoFlow-M / Cantrell band (not a multi-day hunt)
   campaign:
     n_list: [500, 520, 540, 560, 580, 600, 650, 700, 750, 800, 850, 900, 950, 1000]
     iterations: 100

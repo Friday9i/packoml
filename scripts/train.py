@@ -4,7 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import sys
+import time
+from copy import deepcopy
 from pathlib import Path
 
 import torch
@@ -17,6 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from packoml.data.dataset import (
     FixedNBatchSampler,
     MultiNSyntheticDataset,
+    OptimaDataset,
     SyntheticPackingDataset,
     collate_pad,
     recommended_batch_size,
@@ -32,6 +37,38 @@ def load_yaml(path: Path | None) -> dict:
         return yaml.safe_load(f) or {}
 
 
+class EMA:
+    """Exponential moving average of model parameters."""
+
+    def __init__(self, model: torch.nn.Module, decay: float = 0.999) -> None:
+        self.decay = decay
+        self.shadow = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    @torch.no_grad()
+    def update(self, model: torch.nn.Module) -> None:
+        for k, v in model.state_dict().items():
+            if not v.dtype.is_floating_point:
+                self.shadow[k] = v.detach().clone()
+                continue
+            self.shadow[k].mul_(self.decay).add_(v.detach(), alpha=1.0 - self.decay)
+
+    def state_dict(self) -> dict:
+        return deepcopy(self.shadow)
+
+    def load_state_dict(self, state: dict) -> None:
+        self.shadow = {k: v.detach().clone() for k, v in state.items()}
+
+
+def _bf16_supported(device: torch.device) -> bool:
+    if device.type != "cuda":
+        return False
+    try:
+        return bool(torch.cuda.is_bf16_supported())
+    except Exception:
+        major, _ = torch.cuda.get_device_capability(device)
+        return major >= 8
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Train PackoFlow-S or PackoFlow-M")
     p.add_argument("--profile", choices=["small", "medium"], default="small")
@@ -44,6 +81,28 @@ def main() -> None:
     p.add_argument("--lr", type=float, default=None)
     p.add_argument("--device", default=None)
     p.add_argument("--out", type=Path, default=None)
+    p.add_argument("--optima", type=Path, default=None, help="HDF5 from generate_optima.py")
+    p.add_argument(
+        "--packomania-cache",
+        type=Path,
+        default=ROOT / "data" / "packomania",
+        help="Packomania cache root (merged into OptimaDataset)",
+    )
+    p.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="Force Vogel+noise synthetic data (ignore optima/Packomania)",
+    )
+    p.add_argument("--ema-decay", type=float, default=0.999)
+    p.add_argument("--no-ema", action="store_true")
+    p.add_argument("--bf16", action="store_true", help="Use bfloat16 autocast on CUDA")
+    p.add_argument("--no-bf16", action="store_true")
+    p.add_argument("--log-every", type=int, default=20)
+    p.add_argument("--val-every", type=int, default=100)
+    p.add_argument("--ckpt-every", type=int, default=500)
+    p.add_argument("--resume", type=Path, default=None)
+    p.add_argument("--metrics-out", type=Path, default=None)
+    p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
     cfg_path = args.config
@@ -65,10 +124,21 @@ def main() -> None:
     out = args.out or ROOT / "checkpoints" / (
         "packoflow_m.pt" if profile == "medium" else "packoflow_s.pt"
     )
+    metrics_out = args.metrics_out or out.with_suffix(".metrics.json")
+    optima_path = args.optima or Path(
+        train_y.get("optima", ROOT / "data" / "optima_synthetic.h5")
+    )
 
+    torch.manual_seed(args.seed)
     device = torch.device(
         device_s if device_s != "cuda" or torch.cuda.is_available() else "cpu"
     )
+    use_bf16 = False
+    if args.bf16 or (device.type == "cuda" and not args.no_bf16 and train_y.get("bf16", True)):
+        use_bf16 = _bf16_supported(device)
+    if args.no_bf16:
+        use_bf16 = False
+
     model_kwargs = {
         k: model_y[k]
         for k in ("c_s", "c_v", "n_layers", "n_heads", "k", "cond_dim", "edge_dim", "time_dim", "n_rings")
@@ -76,7 +146,7 @@ def main() -> None:
     }
     model = build_packoflow(profile, **model_kwargs).to(device)
     n_params = model.count_parameters()
-    print(f"{model.name} parameters: {n_params / 1e6:.2f}M  device={device}")
+    print(f"{model.name} parameters: {n_params / 1e6:.2f}M  device={device} bf16={use_bf16}")
 
     flow_cfg = FlowTrainConfig(
         device=str(device),
@@ -91,57 +161,211 @@ def main() -> None:
     )
     loss_fn = FlowMatchingLoss(model, flow_cfg)
     opt = torch.optim.AdamW(model.parameters(), lr=lr)
+    ema = None if args.no_ema else EMA(model, decay=float(args.ema_decay))
 
+    data_source = "synthetic"
+    ds_info: dict = {}
     if args.n is not None:
         batch = args.batch or recommended_batch_size(args.n, profile)
-        ds = SyntheticPackingDataset(args.n, size=max(64, batch * 8))
-        dl = DataLoader(ds, batch_size=batch, shuffle=True, collate_fn=collate_pad)
-        print(f"fixed-N training N={args.n} batch={batch}")
-    else:
-        # Multi-N: for CPU smoke use a sparse N list
-        if device.type == "cpu" and profile == "medium":
-            n_list = [100, 150, 200, 300]
-            batch = args.batch or 2
+        if not args.synthetic:
+            try:
+                ds = OptimaDataset.from_sources(
+                    args.n,
+                    args.n,
+                    optima_h5=optima_path,
+                    packomania_cache=args.packomania_cache,
+                    size=max(256, batch * 16),
+                    seed=args.seed,
+                )
+                data_source = "optima"
+                ds_info = {"n_records": len(ds.records), "unique_n": sorted(set(ds.n_choices))}
+            except FileNotFoundError:
+                ds = SyntheticPackingDataset(args.n, size=max(64, batch * 8), seed=args.seed)
         else:
-            n_list = None
-            batch = args.batch or int(train_y.get("batch_size", 8))
-        ds = MultiNSyntheticDataset(n_min, n_max, size=max(128, batch * 32), n_list=n_list)
-        sampler = FixedNBatchSampler(ds, batch_size=batch, drop_last=True)
-        dl = DataLoader(ds, batch_sampler=sampler, collate_fn=collate_pad)
-        print(f"multi-N training N∈[{n_min},{n_max}] batch={batch} choices={ds.n_choices[:12]}...")
+            ds = SyntheticPackingDataset(args.n, size=max(64, batch * 8), seed=args.seed)
+        dl = DataLoader(ds, batch_size=batch, shuffle=True, collate_fn=collate_pad)
+        print(f"fixed-N training N={args.n} batch={batch} source={data_source}")
+    else:
+        batch = args.batch or int(train_y.get("batch_size", 8))
+        if not args.synthetic:
+            try:
+                ds = OptimaDataset.from_sources(
+                    n_min,
+                    n_max,
+                    optima_h5=optima_path,
+                    packomania_cache=args.packomania_cache,
+                    size=max(1024, batch * 64),
+                    seed=args.seed,
+                )
+                data_source = "optima"
+                unique_n = sorted(set(ds.n_choices))
+                ds_info = {
+                    "n_records": len(ds.records),
+                    "unique_n_count": len(unique_n),
+                    "unique_n_head": unique_n[:12],
+                }
+                sampler = FixedNBatchSampler(ds, batch_size=batch, drop_last=True)
+                dl = DataLoader(ds, batch_sampler=sampler, collate_fn=collate_pad)
+                print(
+                    f"multi-N optima N∈[{n_min},{n_max}] batch={batch} "
+                    f"records={len(ds.records)} unique_n={len(unique_n)}"
+                )
+            except FileNotFoundError as exc:
+                print(f"optima unavailable ({exc}); falling back to synthetic")
+                args.synthetic = True
+        if args.synthetic or data_source == "synthetic":
+            if device.type == "cpu" and profile == "medium":
+                n_list = [100, 150, 200, 300]
+                batch = args.batch or 2
+            else:
+                n_list = None
+            ds = MultiNSyntheticDataset(
+                n_min, n_max, size=max(128, batch * 32), n_list=n_list, seed=args.seed
+            )
+            sampler = FixedNBatchSampler(ds, batch_size=batch, drop_last=True)
+            dl = DataLoader(ds, batch_sampler=sampler, collate_fn=collate_pad)
+            data_source = "synthetic"
+            print(f"multi-N synthetic N∈[{n_min},{n_max}] batch={batch} choices={ds.n_choices[:12]}...")
 
-    losses = []
-    step = 0
+    start_step = 0
+    losses: list[float] = []
+    val_losses: list[dict] = []
+    if args.resume is not None and args.resume.exists():
+        ckpt = torch.load(args.resume, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["model"])
+        if "optimizer" in ckpt:
+            opt.load_state_dict(ckpt["optimizer"])
+        if ema is not None and "ema" in ckpt:
+            ema.load_state_dict(ckpt["ema"])
+        losses = list(ckpt.get("losses", []))
+        val_losses = list(ckpt.get("val_losses", []))
+        start_step = int(ckpt.get("step", len(losses)))
+        print(f"resumed {args.resume} at step {start_step}")
+
+    t0 = time.time()
+    step = start_step
+    model.train()
+    amp_dtype = torch.bfloat16 if use_bf16 else torch.float32
+
+    def _save(path: Path, step_i: int) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "model": model.state_dict(),
+            "ema": ema.state_dict() if ema is not None else None,
+            "optimizer": opt.state_dict(),
+            "losses": losses,
+            "val_losses": val_losses,
+            "profile": profile,
+            "n_params": n_params,
+            "config": y,
+            "step": step_i,
+            "data_source": data_source,
+            "ds_info": ds_info,
+            "bf16": use_bf16,
+            "wall_s": time.time() - t0,
+        }
+        torch.save(payload, path)
+        metrics = {
+            "steps": step_i,
+            "loss_start": losses[0] if losses else None,
+            "loss_end": losses[-1] if losses else None,
+            "loss_mean_last100": float(sum(losses[-100:]) / max(1, len(losses[-100:])))
+            if losses
+            else None,
+            "loss_curve": [
+                {"step": i + 1, "loss": float(v)}
+                for i, v in enumerate(losses)
+                if (i + 1) % max(1, args.log_every) == 0 or i == 0 or i + 1 == len(losses)
+            ],
+            "val_losses": val_losses,
+            "data_source": data_source,
+            "ds_info": ds_info,
+            "n_params": n_params,
+            "profile": profile,
+            "device": str(device),
+            "bf16": use_bf16,
+            "ema": ema is not None,
+            "wall_s": time.time() - t0,
+            "checkpoint": str(path),
+        }
+        metrics_out.parent.mkdir(parents=True, exist_ok=True)
+        metrics_out.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+
+    @torch.no_grad()
+    def _val_loss() -> float:
+        model.eval()
+        total = 0.0
+        count = 0
+        for i, batch_data in enumerate(dl):
+            u0 = batch_data["u0"].to(device)
+            u1 = batch_data["u1"].to(device)
+            q = batch_data["q"].to(device)
+            with torch.autocast(
+                device_type=device.type, dtype=amp_dtype, enabled=use_bf16
+            ):
+                loss = loss_fn(u0, u1, batch_data["n"], q, batch_data["d_ref"])
+            total += float(loss.detach())
+            count += 1
+            if count >= 4:
+                break
+        model.train()
+        return total / max(1, count)
+
     while step < steps:
         for batch_data in dl:
             u0 = batch_data["u0"].to(device)
             u1 = batch_data["u1"].to(device)
             q = batch_data["q"].to(device)
-            loss = loss_fn(u0, u1, batch_data["n"], q, batch_data["d_ref"])
-            opt.zero_grad()
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(
+                device_type=device.type, dtype=amp_dtype, enabled=use_bf16
+            ):
+                loss = loss_fn(u0, u1, batch_data["n"], q, batch_data["d_ref"])
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
+            if ema is not None:
+                ema.update(model)
             losses.append(float(loss.detach()))
             step += 1
-            if step % 20 == 0 or step == 1:
-                print(f"step {step}/{steps} loss={losses[-1]:.4f} N={batch_data['n']}")
+            if step % args.log_every == 0 or step == start_step + 1:
+                avg = sum(losses[-args.log_every :]) / min(len(losses), args.log_every)
+                print(
+                    f"step {step}/{steps} loss={losses[-1]:.4f} "
+                    f"avg{args.log_every}={avg:.4f} N={batch_data['n']}",
+                    flush=True,
+                )
+            if step % args.val_every == 0:
+                vl = _val_loss()
+                val_losses.append({"step": step, "val_loss": vl})
+                print(f"val step {step} val_loss={vl:.4f}", flush=True)
+            if step % args.ckpt_every == 0:
+                mid = out.with_name(out.stem + f"_step{step}.pt")
+                _save(mid, step)
+                _save(out, step)
+                print(f"checkpoint {mid}", flush=True)
             if step >= steps:
                 break
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "model": model.state_dict(),
-            "losses": losses,
-            "profile": profile,
-            "n_params": n_params,
-            "config": y,
-        },
-        out,
-    )
-    print(f"final loss={losses[-1]:.4f} (start={losses[0]:.4f})")
+    _save(out, step)
+    # Prefer EMA weights in final artifact for sampling quality
+    if ema is not None:
+        ema_out = out.with_name(out.stem + "_ema.pt")
+        payload = torch.load(out, map_location="cpu", weights_only=False)
+        payload["model"] = ema.state_dict()
+        payload["ema_baked"] = True
+        torch.save(payload, ema_out)
+        print(f"saved EMA weights {ema_out}", flush=True)
+
+    start_loss = losses[0] if losses else float("nan")
+    end_loss = losses[-1] if losses else float("nan")
+    print(f"final loss={end_loss:.4f} (start={start_loss:.4f})")
     print(f"saved {out}")
+    print(f"metrics {metrics_out}")
+    if losses and not math.isnan(start_loss) and end_loss < start_loss:
+        print("SUCCESS: loss decreased vs start")
+    else:
+        print("WARN: loss did not decrease vs start")
 
 
 if __name__ == "__main__":

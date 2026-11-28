@@ -11,7 +11,9 @@ from torch.utils.data import Dataset
 from packoml.data.coupling import vogel_spiral
 from packoml.data.normalize import (
     quality_score,
+    radius_from_unit_disk,
     reference_pair_distance,
+    unit_disk_from_coords,
 )
 
 
@@ -141,16 +143,19 @@ def collate_pad(batch: list[dict]) -> dict:
 
 
 class FixedNBatchSampler:
-    """Yield indices sharing the same N for MultiNSyntheticDataset (no padding)."""
+    """Yield indices sharing the same N for multi-N datasets (no padding)."""
 
-    def __init__(self, dataset: MultiNSyntheticDataset, batch_size: int, drop_last: bool = True):
+    def __init__(self, dataset: Dataset, batch_size: int, drop_last: bool = True):
         self.dataset = dataset
         self.batch_size = batch_size
         self.drop_last = drop_last
-        # Precompute N for each index (deterministic from __getitem__ formula)
+        # Precompute N for each index (deterministic from n_choices cycling)
+        n_choices = getattr(dataset, "n_choices", None)
+        if n_choices is None:
+            raise TypeError("dataset must expose n_choices for FixedNBatchSampler")
         self.by_n: dict[int, list[int]] = {}
         for i in range(len(dataset)):
-            n = dataset.n_choices[i % len(dataset.n_choices)]
+            n = n_choices[i % len(n_choices)]
             self.by_n.setdefault(n, []).append(i)
 
     def __iter__(self):
@@ -192,9 +197,105 @@ def load_hdf5_packings(path: Path) -> list[dict]:
                     "u": grp["u"][:],
                     "q": float(grp.attrs.get("q", 0.0)),
                     "n": int(grp.attrs["n"]),
+                    "r": float(grp.attrs.get("r", 0.0)),
+                    "g": float(grp.attrs.get("g", 0.0)),
                 }
             )
     return out
+
+
+class OptimaDataset(Dataset):
+    """
+    Real multi-quality optima for PackoFlow training.
+
+    Targets (u1) come from Packomania cache and/or ``generate_optima`` HDF5.
+    Priors (u0) are Vogel spirals with jitter (OT coupling happens in the loss).
+    Exposes ``n_choices`` / index→N like MultiNSyntheticDataset for FixedNBatchSampler.
+    """
+
+    def __init__(
+        self,
+        records: list[dict],
+        size: int | None = None,
+        seed: int = 0,
+        prior_jitter: float = 0.4,
+    ) -> None:
+        if not records:
+            raise ValueError("OptimaDataset requires at least one packing record")
+        self.records = records
+        self.size = int(size) if size is not None else max(len(records), 256)
+        self.rng = np.random.default_rng(seed)
+        self.prior_jitter = prior_jitter
+        self.n_choices = [int(r["n"]) for r in records]
+
+    @classmethod
+    def from_sources(
+        cls,
+        n_min: int,
+        n_max: int,
+        *,
+        optima_h5: Path | None = None,
+        packomania_cache: Path | None = None,
+        size: int | None = None,
+        seed: int = 0,
+    ) -> "OptimaDataset":
+        records: list[dict] = []
+        if optima_h5 is not None and Path(optima_h5).exists():
+            for rec in load_hdf5_packings(Path(optima_h5)):
+                n = int(rec["n"])
+                if n_min <= n <= n_max:
+                    records.append(rec)
+        if packomania_cache is not None and Path(packomania_cache).exists():
+            try:
+                from packoml.data.packomania import PackomaniaCache
+
+                cache = PackomaniaCache(Path(packomania_cache))
+                if cache.coords_dir.exists():
+                    cache.ensure_scalar_tables()
+                    for n in range(n_min, n_max + 1):
+                        try:
+                            cci = cache.load_record(n)
+                        except FileNotFoundError:
+                            continue
+                        u = unit_disk_from_coords(cci.x, cci.r)
+                        records.append(
+                            {
+                                "u": u.astype(np.float32),
+                                "n": n,
+                                "r": float(cci.r),
+                                "q": float(quality_score(cci.r, n)),
+                                "g": 0.0,
+                                "source": "packomania",
+                            }
+                        )
+            except Exception:
+                pass
+        if not records:
+            raise FileNotFoundError(
+                "No optima found; run scripts/generate_optima.py and/or fetch_packomania.py"
+            )
+        return cls(records, size=size, seed=seed)
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __getitem__(self, idx: int) -> dict:
+        rec = self.records[idx % len(self.records)]
+        n = int(rec["n"])
+        u1 = np.asarray(rec["u"], dtype=np.float32)
+        if u1.ndim != 2 or u1.shape[1] != 2:
+            u1 = u1.reshape(-1, 2)
+        q = float(rec.get("q", quality_score(radius_from_unit_disk(u1), n)))
+        d_ref = reference_pair_distance(n)
+        rng = np.random.default_rng(self.rng.integers(0, 2**31 - 1) + idx)
+        u0 = vogel_spiral(n, jitter=self.prior_jitter * d_ref, rng=rng).astype(np.float32)
+        return {
+            "u0": torch.tensor(u0, dtype=torch.float32),
+            "u1": torch.tensor(u1, dtype=torch.float32),
+            "q": torch.tensor(q, dtype=torch.float32),
+            "n": n,
+            "d_ref": d_ref,
+        }
 
 
 def recommended_batch_size(n: int, profile: str = "medium") -> int:

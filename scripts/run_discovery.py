@@ -55,7 +55,12 @@ def build_seed_loader(cache_root: Path):
 def main() -> None:
     p = argparse.ArgumentParser(description="PackoML Expert Iteration discovery")
     p.add_argument("--config", type=Path, default=ROOT / "configs" / "self_improve.yaml")
-    p.add_argument("--preset", choices=["smoke", "campaign"], default="smoke")
+    p.add_argument(
+        "--preset",
+        choices=["smoke", "campaign", "campaign_s"],
+        default="smoke",
+        help="smoke | campaign_s (PackoFlow-S N≤200) | campaign (PackoFlow-M Cantrell band)",
+    )
     p.add_argument("--smoke", action="store_true", help="Alias for --preset smoke")
     p.add_argument("--n-list", type=str, default=None, help="Comma-separated N values")
     p.add_argument("--iterations", type=int, default=None)
