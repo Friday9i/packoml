@@ -1,11 +1,14 @@
-"""Minimal packing plot helper (matplotlib optional)."""
+"""Packing visualization helpers (matplotlib optional)."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import numpy as np
 
 
-def plot_packing_xy(x: np.ndarray, r: float, ax=None):
+def plot_packing_xy(x: np.ndarray, r: float, ax=None, title: str | None = None):
+    """Draw container unit circle + equal circles of radius r."""
     try:
         import matplotlib.pyplot as plt
     except ImportError as e:
@@ -20,4 +23,27 @@ def plot_packing_xy(x: np.ndarray, r: float, ax=None):
     ax.set_aspect("equal")
     ax.set_xlim(-1.05, 1.05)
     ax.set_ylim(-1.05, 1.05)
+    if title:
+        ax.set_title(title)
     return ax
+
+
+def save_packing_png(
+    x: np.ndarray,
+    r: float,
+    path: Path | str,
+    title: str | None = None,
+) -> Path:
+    """Save a simple PNG of the packing (no-op-friendly if matplotlib missing)."""
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError as e:
+        raise ImportError("matplotlib required for save_packing_png") from e
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(5, 5))
+    plot_packing_xy(x, r, ax=ax, title=title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+    return path

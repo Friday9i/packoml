@@ -1,0 +1,59 @@
+# Jalon 4 — Expert Iteration / MAP-Elites discovery loop
+# Smoke defaults are tiny (CPU). Scale n_list / iterations / batch for GPU hunts.
+
+discovery:
+  # Smoke: tiny N, few iters. Full hunt: n_list covering Cantrell violators in [500,1000].
+  smoke:
+    n_list: [8, 10, 12]
+    iterations: 2
+    batch_size: 2
+    ode_steps: 6
+    refine_phases: 3
+    refine_steps: 12
+    retrain_every: 1
+    retrain_steps: 3
+    retrain_batch: 4
+    profile: small
+    device: cpu
+    use_mpmath_on_record: true
+    plot_best: false
+
+  # Short GPU campaign scaffold (not a multi-day hunt)
+  campaign:
+    n_list: [500, 520, 540, 560, 580, 600, 650, 700, 750, 800, 850, 900, 950, 1000]
+    iterations: 100
+    batch_size: 8
+    ode_steps: 24
+    refine_phases: 12
+    refine_steps: 60
+    retrain_every: 5
+    retrain_steps: 50
+    retrain_batch: 8
+    profile: medium
+    device: cuda
+    use_mpmath_on_record: true
+    plot_best: true
+    cantrell_bonus: 2.5
+
+buffer:
+  max_elites_per_n: 128
+  max_suboptimal_per_n: 32
+  suboptimal_frac: 0.20          # CFG contrast pool
+  dedup_threshold: 0.08          # O(2)×S_N fingerprint L2
+  cantrell_bonus: 2.0
+  violation_range: [500, 1000]
+
+sampling:
+  mode_a_frac: 0.5               # from-scratch
+  mode_b_frac: 0.5               # partial flow / elite edit
+  t_start: 0.6
+
+paths:
+  export_dir: artifacts/discovery
+  buffer_path: artifacts/discovery/buffer.json
+  packomania_cache: data/packomania
+  checkpoint: checkpoints/packoflow_s.pt
+
+train_hook:
+  lr: 2.0e-4
+  reward_tau: 0.02               # exp((φ - φ̄)/τ) elite weighting

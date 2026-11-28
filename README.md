@@ -6,6 +6,7 @@ GPU-oriented toolkit for **equal-circle packing in a circle** ([Packomania `cci`
 - **Milestone 1** — Two-stage refiner: vectorized **FIRE 2.0** (`float32`) + **L-BFGS / SLP** polish (`float64`), dense (N≤300) and cell-list/Verlet (N up to 1000+ on 24 GB VRAM)
 - **Milestone 2** — **PackoFlow-S** (~2.8M) O(2)×S_N-equivariant conditional Flow Matching with Vogel prior, OT coupling, and CFG
 - **Milestone 3** — **PackoFlow-M** (~6.4M) for \(N=100\ldots1200\), concentric radial-ring pooling, per-node \(t_i\), and **Mode B** (OT-aligned partial flow + grain-boundary annealing + \(N\pm1\) surgery)
+- **Milestone 4** — Expert Iteration loop: **MAP-Elites** replay buffer (O(2)×S_N fingerprint dedup, ~20% suboptimal CFG contrast), **UCB** bandit over \(N\) (Cantrell-violation priority in \([500,1000]\)), sample → refine → certify → retrain hook, Packomania-format export + optional `mpmath`
 
 ## Install
 
@@ -39,6 +40,12 @@ python scripts/sample_and_refine.py --n 500 --profile medium --device cuda --mod
 # Mode B vs multi-start / random perturbation benchmark
 python scripts/benchmark_mode_b.py --device cuda --profile medium --n-list 300,500,800,1000 --batch 4 --surgery \
     --ckpt checkpoints/packoflow_m.pt --out artifacts/mode_b_benchmark.json
+
+# Jalon 4 — discovery / self-improvement (smoke on CPU)
+python scripts/run_discovery.py --smoke
+
+# Future full hunt (GPU): Cantrell-priority N in [500,1000], longer campaign
+python scripts/run_discovery.py --preset campaign --ckpt checkpoints/packoflow_m.pt --device cuda
 ```
 
 On CPU-only hosts, omit `--device cuda` (all scripts fall back automatically). CPU Mode B benchmark uses proxy \(N\in\{80,120,160\}\).
@@ -56,14 +63,15 @@ On CPU-only hosts, omit `--device cuda` (all scripts fall back automatically). C
 pytest -q
 pytest -q tests/test_mode_b.py tests/test_packoflow_m.py
 pytest -q tests/test_smoke_e2e.py
+pytest -q tests/test_replay_buffer.py tests/test_discovery_smoke.py
 ```
 
 ## Layout
 
 ```
-src/packoml/     core library
-scripts/         CLI entry points (train, sample, Mode B benchmark)
-configs/         24 GB–calibrated YAML (model_small / model_medium)
+src/packoml/     core library (incl. loop/: replay_buffer, expert_iter)
+scripts/         CLI entry points (train, sample, run_discovery, Mode B benchmark)
+configs/         YAML (model_small / model_medium / self_improve)
 tests/           unit + e2e smoke tests
 ```
 
