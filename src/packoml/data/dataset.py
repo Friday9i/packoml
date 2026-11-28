@@ -299,14 +299,14 @@ class OptimaDataset(Dataset):
 
 
 def recommended_batch_size(n: int, profile: str = "medium") -> int:
-    """24 GB–calibrated batch sizes for training (conservative)."""
+    """RTX 3090 24 GB–calibrated batch sizes (conservative vs peak VRAM)."""
     if profile in ("small", "S"):
         return 32 if n <= 200 else 16
-    # medium
+    # medium — slightly tighter than a 4090 cookbook for Ampere 24 GB headroom
     if n <= 300:
-        return 32
+        return 24
     if n <= 600:
-        return 16
+        return 12
     if n <= 1000:
-        return 8
+        return 6
     return 4

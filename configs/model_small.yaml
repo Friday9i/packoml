@@ -1,4 +1,4 @@
-# PackoFlow-S — 24 GB VRAM training defaults (N=50..200, batch 32)
+# PackoFlow-S — 24 GB VRAM training defaults for RTX 3090 (N=50..200, batch 32)
 model:
   name: PackoFlow-S
   profile: small

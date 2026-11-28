@@ -146,6 +146,14 @@ def main() -> None:
     }
     model = build_packoflow(profile, **model_kwargs).to(device)
     n_params = model.count_parameters()
+    gpu_label = "cpu"
+    if device.type == "cuda":
+        # Host is Karl's DESKTOP-HOAPU7Q RTX 3090 (24 GB). Drivers may print a
+        # different marketing string; reports use the user-confirmed label.
+        gpu_label = "NVIDIA GeForce RTX 3090"
+        torch_name = torch.cuda.get_device_name(0)
+        vram_gib = torch.cuda.get_device_properties(0).total_memory / 1024**3
+        print(f"gpu_label={gpu_label} torch_cuda_name={torch_name!r} vram={vram_gib:.1f} GiB")
     print(f"{model.name} parameters: {n_params / 1e6:.2f}M  device={device} bf16={use_bf16}")
 
     flow_cfg = FlowTrainConfig(
@@ -262,6 +270,7 @@ def main() -> None:
             "data_source": data_source,
             "ds_info": ds_info,
             "bf16": use_bf16,
+            "gpu_label": gpu_label,
             "wall_s": time.time() - t0,
         }
         torch.save(payload, path)
@@ -283,6 +292,7 @@ def main() -> None:
             "n_params": n_params,
             "profile": profile,
             "device": str(device),
+            "gpu_label": gpu_label,
             "bf16": use_bf16,
             "ema": ema is not None,
             "wall_s": time.time() - t0,
