@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -10,6 +11,9 @@ import torch
 from packoml.data.normalize import cantrell_inverse_radius, coords_from_unit_disk
 from packoml.refiner.certify import effective_radius_from_coords
 from packoml.refiner.neighbors import CellList2D, ForceKernel, choose_neighbor_mode
+
+# Optional soft force: (x (B,N,2), r (B,)) -> force (B,N,2)
+ExtraForceFn = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 
 
 @dataclass
@@ -77,11 +81,16 @@ def refine_batch_stage1(
     n: int,
     cfg: RefineConfig | None = None,
     batch_size: int | None = None,
+    extra_force_fn: ExtraForceFn | None = None,
+    guider_every: int = 1,
 ) -> tuple[np.ndarray, float]:
     """
     Refine a single configuration or batch of identical N.
     x_init: (B, N, 2) or (N, 2) in container coordinates.
     Returns (x_best, r_best) for first trajectory (or mean r).
+
+    ``extra_force_fn`` (optional) adds a soft force each ``guider_every``
+    FIRE step — used by the refiner-guider proto (score gradient −∇S).
     """
     cfg = cfg or RefineConfig()
     device = torch.device(cfg.device if torch.cuda.is_available() or cfg.device == "cpu" else "cpu")
@@ -96,6 +105,7 @@ def refine_batch_stage1(
     kernel = ForceKernel(mode=mode)
     cell = CellList2D() if mode == "cell" else None
     r_ref = cantrell_inverse_radius(n)
+    every = max(1, int(guider_every))
 
     r_lo = torch.zeros(b, device=device)
     r_hi = torch.full((b,), min(r_ref * 1.01, 0.5), device=device)
@@ -114,11 +124,18 @@ def refine_batch_stage1(
     dt = torch.full((b,), 0.1, device=device)
     alpha = torch.full((b,), cfg.fire_alpha_start, device=device)
     n_pos = torch.zeros(b, device=device)
+    step_i = 0
 
     for _phase in range(cfg.n_phases):
         for _ in range(cfg.steps_per_phase):
             f = kernel(x, r_cur, cell)
+            if extra_force_fn is not None and (step_i % every == 0):
+                try:
+                    f = f + extra_force_fn(x, r_cur)
+                except Exception:
+                    pass
             x, v, dt, alpha, n_pos = _fire_step(x, v, f, dt, alpha, n_pos, cfg)
+            step_i += 1
         # evaluate admissibility at r_cur
         for bi in range(b):
             xb = x[bi].detach().cpu().numpy().astype(np.float64)
