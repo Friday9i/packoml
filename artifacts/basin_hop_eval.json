@@ -1,0 +1,301 @@
+{
+  "mode": "basin_hop_map_elites_proto",
+  "all_dir": "C:\\Users\\karld\\maxmin-disk\\Best\\All",
+  "device": "cuda",
+  "n_list": [
+    50,
+    100,
+    200,
+    400,
+    600,
+    800
+  ],
+  "seeds_per_n": 2,
+  "n_hops": 4,
+  "use_ranker": true,
+  "wall_s": 668.9019031000062,
+  "n_trials": 12,
+  "n_valid_edit": 12,
+  "n_valid_parent": 12,
+  "n_improved": 2,
+  "mean_delta_d": 5.8036570980237366e-05,
+  "best_delta_d": 0.0009960713536097676,
+  "rows": [
+    {
+      "n": 50,
+      "seed_i": 0,
+      "bassin_idx": 48,
+      "d_parent_raw": 0.2876461326974519,
+      "d_parent_polished": 0.2874028086710543,
+      "d_edit_polished": 0.2874028086710543,
+      "delta_d": 0.0,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.2875415450533923,
+        "best_behavior": [
+          0.42757079674100856,
+          0.6523938762267296
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 50,
+      "seed_i": 1,
+      "bassin_idx": 47,
+      "d_parent_raw": 0.2876461326974521,
+      "d_parent_polished": 0.287407327396203,
+      "d_edit_polished": 0.287407327396203,
+      "delta_d": 0.0,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.2875415840411362,
+        "best_behavior": [
+          0.43836231106588686,
+          0.6524936091041623
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 100,
+      "seed_i": 0,
+      "bassin_idx": 51,
+      "d_parent_raw": 0.19821567316459304,
+      "d_parent_polished": 0.19549470855373632,
+      "d_edit_polished": 0.1964907799073461,
+      "delta_d": 0.0009960713536097676,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.19816339536928293,
+        "best_behavior": [
+          0.6592267183426855,
+          0.645243331888976
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 100,
+      "seed_i": 1,
+      "bassin_idx": 50,
+      "d_parent_raw": 0.1982156766061583,
+      "d_parent_polished": 0.19741656087045417,
+      "d_edit_polished": 0.19712200319234194,
+      "delta_d": -0.0002945576781122339,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.19816339536928293,
+        "best_behavior": [
+          0.6606551166321722,
+          0.6452078346940552
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 200,
+      "seed_i": 0,
+      "bassin_idx": 23,
+      "d_parent_raw": 0.1380936899044363,
+      "d_parent_polished": 0.130473603008848,
+      "d_edit_polished": 0.13047353876177956,
+      "delta_d": -6.42470684431018e-08,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.1379955998152455,
+        "best_behavior": [
+          0.7790841495602493,
+          0.6477877426080884
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 200,
+      "seed_i": 1,
+      "bassin_idx": 22,
+      "d_parent_raw": 0.13809611377026285,
+      "d_parent_polished": 0.1306034190436652,
+      "d_edit_polished": 0.13059697163337042,
+      "delta_d": -6.447410294790901e-06,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.13799837544736027,
+        "best_behavior": [
+          0.7841351213707651,
+          0.647121648391508
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 400,
+      "seed_i": 0,
+      "bassin_idx": 28,
+      "d_parent_raw": 0.09656446149216423,
+      "d_parent_polished": 0.0912905154829068,
+      "d_edit_polished": 0.09129045461463424,
+      "delta_d": -6.086827256113203e-08,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 2,
+        "best_proxy": 0.0964639339854162,
+        "best_behavior": [
+          0.8080206751893633,
+          0.6505765496646848
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 400,
+      "seed_i": 1,
+      "bassin_idx": 27,
+      "d_parent_raw": 0.09658225567756219,
+      "d_parent_polished": 0.09132077264211781,
+      "d_edit_polished": 0.09132076594283242,
+      "delta_d": -6.699285390321386e-09,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.09648178916740753,
+        "best_behavior": [
+          0.7924597385268067,
+          0.6517169648052469
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 600,
+      "seed_i": 0,
+      "bassin_idx": 40,
+      "d_parent_raw": 0.07860049078504719,
+      "d_parent_polished": 0.0744064707996065,
+      "d_edit_polished": 0.0744064253867458,
+      "delta_d": -4.5412860694149515e-08,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.07850200744462273,
+        "best_behavior": [
+          0.8556472426333558,
+          0.652594646139862
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 600,
+      "seed_i": 1,
+      "bassin_idx": 39,
+      "d_parent_raw": 0.078600553400275,
+      "d_parent_polished": 0.07440880141442477,
+      "d_edit_polished": 0.07441051028074498,
+      "delta_d": 1.7088663202130538e-06,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.07850208791407387,
+        "best_behavior": [
+          0.8542050663356425,
+          0.6526210949515232
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 800,
+      "seed_i": 0,
+      "bassin_idx": 25,
+      "d_parent_raw": 0.06788883501642244,
+      "d_parent_polished": 0.06419585647495107,
+      "d_edit_polished": 0.06419579573999376,
+      "delta_d": -6.073495731340195e-08,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.06779107110251616,
+        "best_behavior": [
+          0.8638978888957075,
+          0.6526581232880991
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    },
+    {
+      "n": 800,
+      "seed_i": 1,
+      "bassin_idx": 24,
+      "d_parent_raw": 0.06788883501642255,
+      "d_parent_polished": 0.0641942941103622,
+      "d_edit_polished": 0.0641941957930465,
+      "delta_d": -9.831731570542068e-08,
+      "valid_parent": true,
+      "valid_edit": true,
+      "op": "basin_hop_map_elites",
+      "meta": {
+        "n_hops": 4,
+        "n_niches": 1,
+        "best_proxy": 0.06779106313829272,
+        "best_behavior": [
+          0.8637716928822752,
+          0.6526596192719587
+        ],
+        "use_ranker": true,
+        "seed_siblings": false
+      }
+    }
+  ]
+}
